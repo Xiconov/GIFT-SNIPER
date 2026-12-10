@@ -2,17 +2,18 @@ import asyncio
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramRetryAfter
 from dotenv import load_dotenv
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.functions.payments import GetStarGiftsRequest, GetResaleStarGiftsRequest
 
-from database import init_db, add_if_new, mark_notified
+from database import init_db, add_if_new, mark_notified, get_pending
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -24,6 +25,7 @@ TG_SESSION = os.getenv("TG_SESSION", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 INTERVAL = max(10, int(os.getenv("POLL_INTERVAL_SECONDS", "10")))
 PAGE_LIMIT = min(100, max(10, int(os.getenv("PAGE_LIMIT", "100"))))
+SEND_INTERVAL = max(1.1, float(os.getenv("SEND_INTERVAL_SECONDS", "1.1")))
 
 def attr_value(obj, name, default=None):
     return getattr(obj, name, default)
@@ -40,15 +42,8 @@ def gift_title(gift):
     return f"{title} #{number}" if number else title
 
 async def send_alert(bot, gift, gift_type_id):
-    slug = attr_value(gift, "slug", "") or ""
-    gift_num = attr_value(gift, "num", 0) or 0
-    gift_id = attr_value(gift, "id", None)
-    key = str(gift_id or slug or f"{gift_type_id}:{gift_num}")
     title = gift_title(gift)
     url = gift_link(gift)
-    # A resale listing is a public marketplace listing. The MTProto resale
-    # result does not expose SavedStarGift.can_transfer_at for every listing.
-    # Do not claim that a transfer-time field was independently verified.
     lines = [
         "🎁 <b>Найден новый коллекционный подарок</b>",
         f"Название: <b>{title}</b>",
@@ -59,9 +54,41 @@ async def send_alert(bot, gift, gift_type_id):
     ]
     if url:
         lines.append(f'Ссылка: <a href="{url}">открыть подарок</a>')
-    text = "\n".join(lines)
-    await bot.send_message(OWNER_ID, text, disable_web_page_preview=True)
-    await mark_notified(key)
+    await bot.send_message(OWNER_ID, "\n".join(lines), disable_web_page_preview=True)
+
+async def notification_worker(bot):
+    """Sends persisted pending notifications sequentially; retries Telegram flood limits."""
+    while True:
+        pending = await get_pending(limit=20)
+        if not pending:
+            await asyncio.sleep(1)
+            continue
+
+        for item in pending:
+            gift = SimpleNamespace(
+                title=item["title"],
+                slug=item["slug"],
+                num=item["gift_num"],
+            )
+            while True:
+                try:
+                    await send_alert(bot, gift, item["gift_type_id"])
+                    await mark_notified(item["gift_key"])
+                    logging.info("Notification sent for %s", item["gift_key"])
+                    await asyncio.sleep(SEND_INTERVAL)
+                    break
+                except TelegramRetryAfter as exc:
+                    wait_for = max(1, int(exc.retry_after)) + 1
+                    logging.warning(
+                        "Telegram rate limit: waiting %s seconds; pending gift %s",
+                        wait_for, item["gift_key"]
+                    )
+                    await asyncio.sleep(wait_for)
+                except Exception:
+                    logging.exception("Notification failed for %s; retrying in 15 seconds",
+                                      item["gift_key"])
+                    await asyncio.sleep(15)
+                    # Leave it pending in SQLite; retry without losing the gift.
 
 async def run_monitor(bot=None):
     if not all([BOT_TOKEN, API_ID, API_HASH, TG_SESSION, OWNER_ID]):
@@ -77,6 +104,7 @@ async def run_monitor(bot=None):
     me = await client.get_me()
     logging.info("MTProto connected as %s", getattr(me, "username", None) or me.id)
 
+    sender_task = asyncio.create_task(notification_worker(bot))
     try:
         while True:
             started = time.monotonic()
@@ -107,14 +135,9 @@ async def run_monitor(bot=None):
                             gift_id = getattr(gift, "id", None)
                             key = str(gift_id or slug or f"{gift_type_id}:{gift_num}")
                             title = gift_title(gift)
-                            is_new = await add_if_new(
+                            await add_if_new(
                                 key, title, slug, gift_num, gift_type_id, int(time.time())
                             )
-                            if is_new:
-                                try:
-                                    await send_alert(bot, gift, gift_type_id)
-                                except Exception:
-                                    logging.exception("Could not send alert for %s", key)
                         offset = getattr(result, "next_offset", None) or ""
                         pages += 1
                         if not offset:
@@ -125,6 +148,8 @@ async def run_monitor(bot=None):
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(1, INTERVAL - elapsed))
     finally:
+        sender_task.cancel()
+        await asyncio.gather(sender_task, return_exceptions=True)
         await client.disconnect()
         if owns_bot:
             await bot.session.close()

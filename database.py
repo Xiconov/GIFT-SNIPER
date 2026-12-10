@@ -42,3 +42,16 @@ async def get_stats():
         cur = await db.execute("SELECT COUNT(*) FROM seen_gifts WHERE notified=1")
         sent = (await cur.fetchone())[0]
         return {"seen": seen, "sent": sent}
+
+
+async def get_pending(limit=20):
+    """Return discovered gifts whose notification has not been delivered yet."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT gift_key, title, slug, gift_num, gift_type_id "
+            "FROM seen_gifts WHERE notified=0 ORDER BY first_seen ASC LIMIT ?",
+            (limit,)
+        )
+        rows = await cur.fetchall()
+        return [dict(row) for row in rows]
