@@ -25,10 +25,10 @@ async def start(message: Message):
     if not allowed(message):
         return
     await message.answer(
-        "🎁 <b>GIFT SNIPER запущен</b>\\n\\n"
-        "Команды: /status, /help\\n\\n"
-        "Источник этой версии — публичные объявления Telegram Gift Marketplace. "
-        "Глобальный поток всех невыставленных улучшенных подарков Telegram публично недоступен."
+        "🎁 <b>GIFT SNIPER запущен</b>\n\n"
+        "Команды: /status, /help\n\n"
+        "Источник: новые события улучшения подарков в чатах, доступных подключённому аккаунту. "
+        "Бот не сканирует весь Telegram и не видит чаты, в которых аккаунт не состоит."
     )
 
 @dp.message(Command("help"))
@@ -36,8 +36,8 @@ async def help_cmd(message: Message):
     if not allowed(message):
         return
     await message.answer(
-        "Бот ищет новые коллекционные подарки, появившиеся в публичном Telegram Gift Marketplace.\\n"
-        "Интервал по умолчанию — 10 секунд.\\n"
+        "Бот отслеживает новые сервисные события улучшения подарков в доступных аккаунту чатах.\n"
+        "Проверяются новые события после подключения; весь Telegram глобально не сканируется.\n"
         "Не передавайте BOT_TOKEN, API_HASH или TG_SESSION другим людям."
     )
 
@@ -47,8 +47,8 @@ async def status(message: Message):
         return
     stats = await get_stats()
     await message.answer(
-        "🛰 <b>GIFT SNIPER</b>\\n"
-        f"Найдено уникальных объявлений: <b>{stats['seen']}</b>\\n"
+        "🛰 <b>GIFT SNIPER</b>\n"
+        f"Найдено новых улучшений: <b>{stats['seen']}</b>\\n"
         f"Отправлено уведомлений: <b>{stats['sent']}</b>\\n"
         f"Интервал: <b>{os.getenv('POLL_INTERVAL_SECONDS', '10')} сек.</b>"
     )
